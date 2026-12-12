@@ -1,0 +1,7 @@
+.git
+.venv
+**/*.bag
+**/*.html
+build
+devel
+logs

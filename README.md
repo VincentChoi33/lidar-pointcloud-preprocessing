@@ -102,6 +102,20 @@ Downstream mapping / localization / perception
 - The **plugin chain** applies geometry-changing stages before filtering stages.
 - Outputs are published as processed point-cloud topics, with an extra TF frame when gravity alignment is active.
 
+## Local visualization checks
+
+From the repository root, exercise the point reader with synthetic PointCloud2
+buffers before opening a bag. This covers byte order, padding, field offsets,
+invalid samples and truncated messages. The ROS nodelet still needs Noetic
+and a separate bag replay for sensor validation.
+
+```bash
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements-test.txt
+python -m unittest discover -s tests -v
+```
+
 ## Quick start
 
 ### 1) Build the container

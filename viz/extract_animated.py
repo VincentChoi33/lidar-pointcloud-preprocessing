@@ -1,38 +1,39 @@
 #!/usr/bin/env python3
 """Extract point-cloud frames from a rosbag and generate a lightweight Three.js animation."""
 import sys
-import struct
 import json
 import numpy as np
 
 
 def read_points_from_msg(msg, max_points=100000):
-    """Parse PointCloud2 message into numpy array of [x, y, z]."""
-    field_map = {}
-    for f in msg.fields:
-        field_map[f.name] = (f.offset, f.datatype)
+    """Read XYZ for visualization, respecting padding and ROS PointField types."""
+    if max_points < 1:
+        raise ValueError("max_points must be positive")
+    axes = ("x", "y", "z")
+    fields = {field.name: field for field in msg.fields}
+    if not all(name in fields for name in axes) or not msg.width or not msg.height:
+        return np.empty((0, 3), dtype=float)
 
-    if 'x' not in field_map or 'y' not in field_map or 'z' not in field_map:
-        return np.array([])
-
-    points = []
-    point_step = msg.point_step
-    data = msg.data
-    n_points = min(msg.width * msg.height, max_points * 2)  # read more, filter later
-
-    for i in range(n_points):
-        offset = i * point_step
-        x = struct.unpack_from('f', data, offset + field_map['x'][0])[0]
-        y = struct.unpack_from('f', data, offset + field_map['y'][0])[0]
-        z = struct.unpack_from('f', data, offset + field_map['z'][0])[0]
-
-        if x == 0.0 and y == 0.0 and z == 0.0:
-            continue
-        if not (np.isfinite(x) and np.isfinite(y) and np.isfinite(z)):
-            continue
-        points.append([x, y, z])
-
-    pts = np.array(points) if points else np.array([])
+    byte_order = ">" if msg.is_bigendian else "<"
+    # sensor_msgs/PointField.FLOAT32 and FLOAT64
+    formats = {7: byte_order + "f4", 8: byte_order + "f8"}
+    if any(fields[name].datatype not in formats for name in axes):
+        raise ValueError("XYZ coordinates must use FLOAT32 or FLOAT64")
+    if msg.row_step < msg.width * msg.point_step or len(msg.data) < msg.height * msg.row_step:
+        raise ValueError("Invalid PointCloud2 row stride or truncated data")
+    dtype = np.dtype({
+        "names": list(axes),
+        "formats": [formats[fields[name].datatype] for name in axes],
+        "offsets": [fields[name].offset for name in axes],
+        "itemsize": msg.point_step,
+    })
+    cloud = np.ndarray((msg.height, msg.width), dtype=dtype, buffer=msg.data,
+                       strides=(msg.row_step, msg.point_step))
+    # Keep the same sampling budget for large scans, including organized clouds.
+    limit = min(msg.height * msg.width, max_points * 2)
+    rows = (limit + msg.width - 1) // msg.width
+    pts = np.stack([cloud[name][:rows].reshape(-1)[:limit] for name in axes], axis=1)
+    pts = pts[np.isfinite(pts).all(axis=1) & (pts != 0).any(axis=1)].astype(float)
     if len(pts) > max_points:
         idx = np.random.choice(len(pts), max_points, replace=False)
         pts = pts[idx]
@@ -205,6 +206,9 @@ if __name__ == '__main__':
     topic = sys.argv[2] if len(sys.argv) > 2 else '/robot/livox_front/points'
     output = sys.argv[3] if len(sys.argv) > 3 else '/ws/src/lidar_preprocessing_pipeline/viz/points_animated.html'
     max_frames = int(sys.argv[4]) if len(sys.argv) > 4 else 100
+
+    if max_frames < 1:
+        sys.exit("max_frames must be positive")
 
     print(f"Reading {bag_path} topic {topic} (sampling {max_frames} frames across full bag)...")
     bag = rosbag.Bag(bag_path)
