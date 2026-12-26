@@ -24,3 +24,29 @@ jobs:
       - run: |
           python -m viz.synthetic_preview preview.svg
           cmp preview.svg viz/synthetic-preview.svg
+
+  native-deskew:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            examples
+            include
+            src/lidar_preprocessing_pipeline
+      - name: Install Eigen and Boost, extract only the PCL headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libeigen3-dev libboost-dev
+          cd "$RUNNER_TEMP"
+          apt-get download libpcl-dev
+          dpkg-deb -x libpcl-dev_*.deb pcl-headers
+          header=$(find "$RUNNER_TEMP/pcl-headers/usr/include" -name point_cloud.h -path '*/pcl/point_cloud.h' -print -quit)
+          test -n "$header"
+          echo "PCL_INCLUDE_DIR=$(dirname "$(dirname "$header")")" >> "$GITHUB_ENV"
+      - name: Run deskew plugin and check the wall trace
+        run: |
+          bash examples/run_deskew.sh > "$RUNNER_TEMP/sweep.csv"
+          python3 examples/plot_wall.py "$RUNNER_TEMP/deskew.svg" < "$RUNNER_TEMP/sweep.csv"

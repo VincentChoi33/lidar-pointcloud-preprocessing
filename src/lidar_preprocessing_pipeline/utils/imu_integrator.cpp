@@ -332,7 +332,9 @@ ImuIntegrator::integrate(double integration_start_time, const std::vector<double
         ang_vel_slope = ang_vel_delta / sample_dt;
         omega_avg = prev_sample.ang_vel + 0.5f * ang_vel_delta;
 
-        orientation = integrate_quaternion(orientation, omega_avg, sample_dt);
+        // Point offsets below are measured from prev_sample, not curr_sample.
+        const Eigen::Quaternionf previous_orientation = orientation;
+        orientation = integrate_quaternion(previous_orientation, omega_avg, sample_dt);
 
         Eigen::Vector3f accel_prev = accel_world;
         accel_world = orientation._transformVector(curr_sample.lin_accel);
@@ -347,7 +349,7 @@ ImuIntegrator::integrate(double integration_start_time, const std::vector<double
             auto interp_dt = static_cast<float>(*stamp_it - prev_sample.stamp);
 
             Eigen::Vector3f omega_interp = prev_sample.ang_vel + 0.5f * ang_vel_slope * interp_dt;
-            Eigen::Quaternionf orientation_interp = integrate_quaternion(orientation, omega_interp, interp_dt);
+            Eigen::Quaternionf orientation_interp = integrate_quaternion(previous_orientation, omega_interp, interp_dt);
 
             Eigen::Vector3f position_interp = position + velocity * interp_dt +
                                               0.5f * accel_prev * interp_dt * interp_dt +
