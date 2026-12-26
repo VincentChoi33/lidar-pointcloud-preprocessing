@@ -18,7 +18,7 @@ def synthetic_scan():
     xyz = np.zeros((16, 64, 3), dtype="<f4")
     xyz[4:, :, 0] = x
     xyz[4:, :, 1] = y
-    fields = [SimpleNamespace(name=axis, offset=i * 4, datatype=7)
+    fields = [SimpleNamespace(name=axis, offset=i * 4, datatype=7, count=1)
               for i, axis in enumerate("xyz")]
     return SimpleNamespace(
         width=64, height=16, point_step=12, row_step=64 * 12 + 8,

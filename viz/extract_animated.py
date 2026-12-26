@@ -6,19 +6,36 @@ import numpy as np
 
 
 def read_points_from_msg(msg, max_points=100000):
-    """Read XYZ for visualization, respecting padding and ROS PointField types."""
+    """Read scalar XYZ coordinates from a padded PointCloud2 message.
+
+    An empty cloud is valid. A nonempty cloud with ambiguous XYZ metadata
+    raises ValueError so a malformed frame cannot silently change geometry.
+    """
     if max_points < 1:
         raise ValueError("max_points must be positive")
     axes = ("x", "y", "z")
-    fields = {field.name: field for field in msg.fields}
-    if not all(name in fields for name in axes) or not msg.width or not msg.height:
+    if not msg.width or not msg.height:
         return np.empty((0, 3), dtype=float)
+
+    xyz = [field for field in msg.fields if field.name in axes]
+    fields = {field.name: field for field in xyz}
+    if len(xyz) != 3 or len(fields) != 3 or any(getattr(field, "count", None) != 1 for field in xyz):
+        raise ValueError("XYZ requires exactly one scalar x, y and z field")
 
     byte_order = ">" if msg.is_bigendian else "<"
     # sensor_msgs/PointField.FLOAT32 and FLOAT64
     formats = {7: byte_order + "f4", 8: byte_order + "f8"}
     if any(fields[name].datatype not in formats for name in axes):
         raise ValueError("XYZ coordinates must use FLOAT32 or FLOAT64")
+    # NumPy supports overlapping fields, but reading the same bytes as two
+    # coordinates can turn a malformed record into a plausible false point.
+    end = 0
+    for field in sorted(xyz, key=lambda item: item.offset):
+        if field.offset < end:
+            raise ValueError("XYZ fields overlap or start outside the point")
+        end = field.offset + np.dtype(formats[field.datatype]).itemsize
+        if end > msg.point_step:
+            raise ValueError("XYZ field exceeds point_step")
     if msg.row_step < msg.width * msg.point_step or len(msg.data) < msg.height * msg.row_step:
         raise ValueError("Invalid PointCloud2 row stride or truncated data")
     dtype = np.dtype({
@@ -223,25 +240,30 @@ if __name__ == '__main__':
     print(f"Reading {bag_path} topic {topic} (sampling {max_frames} frames across full bag)...")
     bag = rosbag.Bag(bag_path)
 
-    # First pass: count total frames
-    total = bag.get_message_count(topic_filters=[topic])
-    count = min(total, max_frames)
-    selected = set(np.linspace(0, total - 1, count, dtype=int))
-    print(f"  Total frames: {total}, sampling {count} frames")
+    try:
+        # First pass: count total frames
+        total = bag.get_message_count(topic_filters=[topic])
+        count = min(total, max_frames)
+        selected = set(np.linspace(0, total - 1, count, dtype=int))
+        print(f"  Total frames: {total}, sampling {count} frames")
 
-    # Second pass: extract evenly sampled frames
-    frames = []
-    idx = 0
-    for topic_name, msg, t in bag.read_messages(topics=[topic]):
-        if idx in selected:
-            pts = read_points_from_msg(msg, max_points=100000)
-            if len(pts) > 0:
-                frames.append(pts)
-                print(f"  Sampled frame {len(frames)}/{max_frames} (bag frame {idx}/{total})", end='\r')
-                if len(frames) >= max_frames:
-                    break
-        idx += 1
-    bag.close()
+        # Second pass: extract evenly sampled frames
+        frames = []
+        idx = 0
+        for topic_name, msg, t in bag.read_messages(topics=[topic]):
+            if idx in selected:
+                try:
+                    pts = read_points_from_msg(msg, max_points=100000)
+                except ValueError as exc:
+                    sys.exit(f"Invalid point cloud at frame {idx} on {topic_name}: {exc}")
+                if len(pts) > 0:
+                    frames.append(pts)
+                    print(f"  Sampled frame {len(frames)}/{max_frames} (bag frame {idx}/{total})", end='\r')
+                    if len(frames) >= max_frames:
+                        break
+            idx += 1
+    finally:
+        bag.close()
 
     if not frames:
         print("No point cloud data found!")
