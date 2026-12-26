@@ -2,15 +2,49 @@
 
 `lidar_preprocessing_pipeline` is a ROS Noetic nodelet package for LiDAR point-cloud preprocessing with a configurable, sensor-aware pipeline.
 
-The repository packages a practical preprocessing stack that can sit in front of mapping, localization, or downstream perception systems:
+A moving sensor sees each point at a different time. This C++ pipeline uses
+IMU samples to express the scan in the pose of its middle time column, then
+applies sensor-specific filters. The example below calls the production
+deskew plugin directly.
 
-- IMU-based deskewing / motion compensation
-- gravity alignment
-- voxel-grid downsampling
-- radius outlier removal
-- Livox tag filtering
+![Wall distance error over the same synthetic sweep. Raw 108.8 mm RMSE, synchronized below 0.1 mm, IMU timestamps shifted by 10 ms 14.4 mm. The two corrected plots use a finer scale.](viz/deskew-wall.svg)
 
-The implementation is organized as plugins so each stage can be enabled or disabled per sensor and deployment context.
+## One test that caught a real timing bug
+
+A synthetic sensor turns in front of a stationary wall 10 m away. The wall
+gives us a known plane to measure against. With synchronized clocks, the
+previous implementation still left **7.25 mm** of error. It propagated the
+orientation to the end of an IMU interval and then applied the point's
+offset a second time. Interpolating from the interval start removed that extra
+step. The plugin now also stores the reference time in PCL microseconds.
+
+| Same 3,232 returns | Point-to-wall RMSE |
+| --- | ---: |
+| Raw sweep | 108.76 mm |
+| Deskew with synchronized IMU | <0.1 mm |
+| Deskew with IMU timestamps shifted by +10 ms | 14.35 mm |
+
+These values describe one noiseless synthetic fixture. The shifted clock
+is a deliberate negative control. Real timing, calibration and sensor noise
+need separate measurements. [Experiment, limitations and design decisions](ENGINEERING_NOTES.md#synthetic-wall-experiment).
+
+### Reproduce the C++ result without ROS
+
+Use a C++17 compiler, PCL and Eigen headers, pkg-config and Python 3. On
+Ubuntu the packages are `g++ libpcl-dev libeigen3-dev pkg-config python3`.
+Run from the repository root. The script builds a temporary binary, checks
+the results and prints timings to stderr. Use a new output directory.
+
+```bash
+out=$(mktemp -d)
+bash examples/run_deskew.sh > "$out/sweep.csv"
+python3 examples/plot_wall.py "$out/deskew.svg" < "$out/sweep.csv"
+echo "$out/deskew.svg"
+```
+
+The [test](examples/deskew_wall.cpp) uses the same [IMU integrator](src/lidar_preprocessing_pipeline/utils/imu_integrator.cpp)
+and [deskew plugin](src/lidar_preprocessing_pipeline/plugins/pointcloud_deskew_plugin.cpp)
+as the nodelet. It skips ROS transport, calibration and other filters.
 
 ## Try the point reader on CPU
 
@@ -32,8 +66,8 @@ python -m viz.synthetic_preview preview.svg
 
 Open `preview.svg` in a browser. Expect **768 valid points and 128 sampled**.
 The tests exercise PointCloud2 decoding and frame selection with a simulated
-bag reader. ROS plugins, deskew quality and sensor accuracy require separate
-checks with Noetic and a compatible recording.
+bag reader. The C++ deskew check above is separate. End-to-end sensor accuracy requires
+Noetic and a compatible recording.
 
 ## Design goals
 

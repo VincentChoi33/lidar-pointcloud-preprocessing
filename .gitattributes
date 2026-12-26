@@ -1,0 +1,4 @@
+# Generated bag/step viewers. Keep hand-written HTML visible to Linguist.
+viz/raw/*.html linguist-generated=true
+viz/processed/*.html linguist-generated=true
+viz/steps/*.html linguist-generated=true
