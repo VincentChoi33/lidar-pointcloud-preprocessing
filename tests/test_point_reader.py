@@ -1,6 +1,13 @@
+import io
+import json
+from pathlib import Path
+import runpy
 import struct
-import unittest
+import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -41,3 +48,42 @@ class PointReaderTests(unittest.TestCase):
         self.assertEqual(read_points_from_msg(msg, max_points=3).shape, (3, 3))
         with self.assertRaises(ValueError):
             read_points_from_msg(msg, max_points=0)
+
+    def test_valid_rows_after_empty_prefix(self):
+        expected = [(i, 1, 1) for i in range(1, 5)]
+        msg = cloud([(0, 0, 0)] * 8 + expected, big_endian=True, double=True)
+        np.testing.assert_array_equal(read_points_from_msg(msg, max_points=4), expected)
+
+    def test_sample_spans_chunks_and_is_repeatable(self):
+        # Odd width, padded rows and more than one block of points.
+        msg = cloud([(i, 1, 1) for i in range(100_000)])
+        sample = read_points_from_msg(msg, max_points=128)
+        self.assertEqual(sample.shape, (128, 3))
+        self.assertGreater(sample[:, 0].max(), 90_000)
+        self.assertTrue(np.all(np.diff(sample[:, 0]) > 0))
+        np.testing.assert_array_equal(read_points_from_msg(msg, max_points=128), sample)
+
+
+class FrameSamplingTests(unittest.TestCase):
+    def extract(self, total, budget):
+        # Frame index is stored as X so that we can inspect the exact selection.
+        frames = [("points", cloud([(i, 1, 1)]), i) for i in range(total)]
+        bag = SimpleNamespace(get_message_count=lambda topic_filters: total,
+                              read_messages=lambda topics: iter(frames),
+                              close=lambda: None)
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "frames.html"
+            script = Path(__file__).resolve().parents[1] / "viz" / "extract_animated.py"
+            args = [str(script), "synthetic.bag", "points", str(output), str(budget)]
+            with patch.dict(sys.modules, rosbag=SimpleNamespace(Bag=lambda path: bag)), \
+                    patch.object(sys, "argv", args), patch("sys.stdout", new=io.StringIO()):
+                runpy.run_path(str(script), run_name="__main__")
+            data = output.read_text().split("const FRAMES = ")[1].split(";", 1)[0]
+            return [frame[0][0] for frame in json.loads(data)]
+
+    def test_bag_coverage_for_non_exact_division(self):
+        self.assertEqual(self.extract(9, 4), [0, 2, 5, 8])
+
+    def test_single_frame_and_oversized_budget(self):
+        self.assertEqual(self.extract(5, 1), [0])
+        self.assertEqual(self.extract(3, 8), [0, 1, 2])

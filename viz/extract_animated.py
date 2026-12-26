@@ -29,15 +29,25 @@ def read_points_from_msg(msg, max_points=100000):
     })
     cloud = np.ndarray((msg.height, msg.width), dtype=dtype, buffer=msg.data,
                        strides=(msg.row_step, msg.point_step))
-    # Keep the same sampling budget for large scans, including organized clouds.
-    limit = min(msg.height * msg.width, max_points * 2)
-    rows = (limit + msg.width - 1) // msg.width
-    pts = np.stack([cloud[name][:rows].reshape(-1)[:limit] for name in axes], axis=1)
-    pts = pts[np.isfinite(pts).all(axis=1) & (pts != 0).any(axis=1)].astype(float)
-    if len(pts) > max_points:
-        idx = np.random.choice(len(pts), max_points, replace=False)
-        pts = pts[idx]
-    return pts
+    # A scan can start with entire rows of missing returns. Read every row,
+    # retaining only the lowest random priorities seen so far. A local seed
+    # makes the sample repeatable without touching NumPy's global RNG.
+    rng = np.random.default_rng(0)
+    sample = np.empty((0, 3), dtype=float)
+    priorities = np.empty(0)
+    block_size = max(65536, max_points)
+    for start in range(0, cloud.size, block_size):
+        block = np.stack([cloud[name].flat[start:start + block_size] for name in axes], axis=1)
+        valid = block[np.isfinite(block).all(axis=1) & (block != 0).any(axis=1)]
+        if not len(valid):
+            continue
+        sample = np.concatenate((sample, valid))
+        priorities = np.concatenate((priorities, rng.random(len(valid))))
+        if len(sample) > max_points:
+            keep = np.argpartition(priorities, max_points - 1)[:max_points]
+            keep.sort()  # Preserve acquisition order.
+            sample, priorities = sample[keep], priorities[keep]
+    return sample
 
 
 def generate_animated_html(all_frames, output_path, fps=5):
@@ -215,14 +225,15 @@ if __name__ == '__main__':
 
     # First pass: count total frames
     total = bag.get_message_count(topic_filters=[topic])
-    step = max(1, total // max_frames)
-    print(f"  Total frames: {total}, sampling every {step}th frame")
+    count = min(total, max_frames)
+    selected = set(np.linspace(0, total - 1, count, dtype=int))
+    print(f"  Total frames: {total}, sampling {count} frames")
 
     # Second pass: extract evenly sampled frames
     frames = []
     idx = 0
     for topic_name, msg, t in bag.read_messages(topics=[topic]):
-        if idx % step == 0:
+        if idx in selected:
             pts = read_points_from_msg(msg, max_points=100000)
             if len(pts) > 0:
                 frames.append(pts)
