@@ -276,24 +276,6 @@ private:
     bool ensure_imu_ready();
 
     /**
-     * @brief Drop points that are beyond the latest IMU timestamp.
-     *
-     * @param pointcloud_msg Input pointcloud message (for sweep reference time).
-     * @param cloud Pointcloud to filter in-place.
-     * @return true if processing should continue, false if the scan should be dropped.
-     */
-    bool filter_points_by_imu_coverage(const sensor_msgs::PointCloud2::ConstPtr &pointcloud_msg,
-                                       pcl::PointCloud<PointT> &cloud);
-
-    /**
-     * @brief Sort points by per-point timestamp and mark cloud as unorganized.
-     *
-     * @param sweep_ref_time Sweep reference time in seconds.
-     * @param cloud Pointcloud to sort in-place.
-     */
-    void sort_points_by_time(double sweep_ref_time, pcl::PointCloud<PointT> &cloud) const;
-
-    /**
      * @brief IMU callback to buffer measurements for deskewing.
      *
      * @param imu_msg Input IMU message.

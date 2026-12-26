@@ -50,3 +50,5 @@ jobs:
         run: |
           bash examples/run_deskew.sh > "$RUNNER_TEMP/sweep.csv"
           python3 examples/plot_wall.py "$RUNNER_TEMP/deskew.svg" < "$RUNNER_TEMP/sweep.csv"
+      - name: Check scan timing and geometry in three point formats
+        run: bash examples/run_deskew.sh --sweep "$RUNNER_TEMP/translation.svg"

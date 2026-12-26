@@ -1,16 +1,44 @@
 # LiDAR Preprocessing Pipeline
 
-`lidar_preprocessing_pipeline` is a ROS Noetic nodelet package for LiDAR point-cloud preprocessing with a configurable, sensor-aware pipeline.
+A moving LiDAR measures each point from a different pose. This ROS Noetic
+nodelet uses IMU measurements to place the returns in one frame before
+filtering them. It supports Livox, Velodyne and Ouster point formats.
 
-A moving sensor sees each point at a different time. This C++ pipeline uses
-IMU samples to express the scan in the pose of its middle time column, then
-applies sensor-specific filters. The example below calls the production
-deskew plugin directly.
+## Can we correct the motion and keep the whole scan?
+
+A sensor accelerates toward a wall. The IMU covers exactly the 100 ms scan.
+The input filter used to place the **first** return at the header time, while
+deskew placed the **last** return there. With no later IMU samples, only
+one of 101 time columns survived. Both stages and gravity alignment now
+use the end of the scan.
+
+![A translating sensor observes a wall. Raw RMSE is 6.26 mm, corrected RMSE is below 0.01 mm. All three point formats retain 808 of 808 returns.](viz/translation-sweep.svg)
+
+### Run the CPU check
+
+Use a C++17 compiler, PCL, Eigen and Boost headers, pkg-config and Python 3.
+Run this command from the repository root.
+
+```bash
+bash examples/run_deskew.sh --sweep
+```
+
+On Ubuntu, the packages are `g++ libpcl-dev libeigen3-dev libboost-dev pkg-config python3`.
+Expect **808/808** for Livox, Velodyne and Ouster. To save the plot, append
+a new file path such as `"$PWD/translation.svg"` to the command.
+
+The [native test](examples/sweep_check.cpp) sorts reversed columns and runs
+the production clock, deskew, gravity and return checks. An
+[independent Python calculation](examples/check_sweep.py) checks the IDs,
+coordinates and reference time of all 2,424 returns. These are three encodings
+of one noiseless synthetic scan. No ROS, bag, GPU or model is needed.
+[Timing assumptions, controls and limits](ENGINEERING_NOTES.md#translating-wall-experiment).
+
+## Timing during a turn
 
 ![Wall distance error over the same synthetic sweep. Raw 108.8 mm RMSE, synchronized below 0.1 mm, IMU timestamps shifted by 10 ms 14.4 mm. The two corrected plots use a finer scale.](viz/deskew-wall.svg)
 
-## One test that caught a real timing bug
-
+The [second experiment](examples/deskew_wall.cpp) calls the deskew plugin directly.
 A synthetic sensor turns in front of a stationary wall 10 m away. The wall
 gives us a known plane to measure against. With synchronized clocks, the
 previous implementation still left **7.25 mm** of error. It propagated the
@@ -167,8 +195,12 @@ Replace `/path/to/bags` with a directory containing your own `example.bag`.
 The default Livox example expects `/robot/livox_front/points` and
 `/robot/livox_front/imu`. Check your point fields against
 [`LivoxPoint`](include/lidar_preprocessing_pipeline/dtypes/point_types.hpp),
-including its nanosecond `timestamp`. Keep the sensor stationary during the
-default three-second IMU calibration.
+including its nanosecond `timestamp`. The header must mark the **end** of the
+sweep. With the default calibration enabled, provide `/robot/odom` as well.
+The speed must stay at or below 0.05 m/s for three seconds, with odometry
+no more than 0.5 seconds older than the latest IMU sample. Missing, stale
+or fast odometry blocks calibration. Incomplete IMU coverage or a scan
+with no accepted returns produces no output.
 
 ```bash
 docker build -t lidar-preprocessing .

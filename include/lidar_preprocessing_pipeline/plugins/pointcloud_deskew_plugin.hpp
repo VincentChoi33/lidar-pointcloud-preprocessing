@@ -27,9 +27,6 @@ public:
     lidar_preprocessing_utils::imu_integrator::CalibrationGateStatus calibration_gate_status() const;
 
 private:
-    static double point_time_seconds(const PointT &point, double sweep_ref_time);
-
-private:
     bool m_enabled{false};
     Eigen::Matrix4f m_imu_to_lidar_transform{Eigen::Matrix4f::Identity()};
     mutable double m_prev_scan_stamp{0.0};

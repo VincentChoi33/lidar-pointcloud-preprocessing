@@ -13,6 +13,7 @@
 #include "lidar_preprocessing_pipeline/dtypes/plugin_params.hpp"
 #include "lidar_preprocessing_pipeline/dtypes/point_types.hpp"
 #include "lidar_preprocessing_pipeline/utils/imu_integrator.hpp"
+#include "lidar_preprocessing_pipeline/utils/sweep_time.hpp"
 
 namespace lidar_preprocessing_plugins
 {
@@ -24,13 +25,6 @@ void PointCloudDeskewPlugin<PointT>::initialize(const PreprocessingPluginParams 
     m_imu_to_lidar_transform = params.pointcloud_deskew_params.imu_to_lidar_transform;
     m_imu_integrator = std::make_unique<lidar_preprocessing_utils::ImuIntegrator>(params.imu_integrator_params);
 }
-
-template<typename PointT>
-double PointCloudDeskewPlugin<PointT>::point_time_seconds(const PointT &point, double sweep_ref_time)
-{
-    return lidar_point_types::PointTimeAccessor<PointT>::time_seconds(point, sweep_ref_time);
-}
-
 
 template<typename PointT>
 void PointCloudDeskewPlugin<PointT>::process(const PointCloud &input, PointCloud &output) const
@@ -55,34 +49,8 @@ void PointCloudDeskewPlugin<PointT>::process(const plugins_context_data::Preproc
                                                 context.external_velocity_valid);
     }
 
-    if (context.imu_samples.size() < 2)
-    {
-        output.clear();
-        return;
-    }
-
-    // Find the time offset b/w the first point and the sweep reference (pointcloud stamped) time
-    double last_raw_time = point_time_seconds(input.points.back(), context.sweep_ref_time);
-    double time_offset = context.sweep_ref_time - last_raw_time;
-
-    // Extract unique timestamps and their corresponding point indices taking time offset into account
-    std::vector<double> timestamps;
     std::vector<std::size_t> unique_time_indices;
-    timestamps.reserve(input.points.size());
-    unique_time_indices.reserve(input.points.size());
-    double last_time = std::numeric_limits<double>::quiet_NaN();
-    for (std::size_t i = 0; i < input.points.size(); ++i)
-    {
-        double stamp = point_time_seconds(input.points[i], context.sweep_ref_time) + time_offset;
-        if (timestamps.empty() || stamp != last_time)
-        {
-            timestamps.push_back(stamp);
-            unique_time_indices.push_back(i);
-            last_time = stamp;
-        }
-    }
-    unique_time_indices.push_back(input.points.size());
-
+    const auto timestamps = lidar_preprocessing_utils::sweep_time::columns(context, input, &unique_time_indices);
     if (timestamps.empty())
     {
         output.clear();

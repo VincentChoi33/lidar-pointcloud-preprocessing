@@ -28,6 +28,8 @@
 #include "lidar_preprocessing_pipeline/plugins/gravity_align_plugin.hpp"
 #include "lidar_preprocessing_pipeline/plugins/livox_tag_filter_plugin.hpp"
 #include "lidar_preprocessing_pipeline/plugins/pointcloud_deskew_plugin.hpp"
+#include "lidar_preprocessing_pipeline/utils/processing.hpp"
+#include "lidar_preprocessing_pipeline/utils/sweep_time.hpp"
 
 namespace lidar_preprocessing_pipeline
 {
@@ -675,107 +677,32 @@ bool LidarPreProcessingNodelet<PointT>::ensure_imu_ready()
 }
 
 template<typename PointT>
-bool LidarPreProcessingNodelet<PointT>::filter_points_by_imu_coverage(
-        const sensor_msgs::PointCloud2::ConstPtr &pointcloud_msg, pcl::PointCloud<PointT> &cloud)
-{
-    double latest_imu_stamp = 0.0;
-    {
-        std::lock_guard imu_lock(m_imu_mutex);
-        if (!m_imu_buffer.empty())
-            latest_imu_stamp = m_imu_buffer.back().stamp;
-    }
-
-    if (latest_imu_stamp <= 0.0)
-        return true;
-
-    const double sweep_ref_time = pointcloud_msg->header.stamp.toSec();
-    double min_raw_time = std::numeric_limits<double>::infinity();
-    for (const auto &pt: cloud.points)
-    {
-        const double t = lidar_point_types::PointTimeAccessor<PointT>::time_seconds(pt, sweep_ref_time);
-        min_raw_time = std::min(min_raw_time, t);
-    }
-    const double time_offset = std::isfinite(min_raw_time) ? (sweep_ref_time - min_raw_time) : 0.0;
-
-    pcl::PointCloud<PointT> filtered_cloud;
-    filtered_cloud.reserve(cloud.points.size());
-    for (const auto &pt: cloud.points)
-    {
-        const double stamp =
-                lidar_point_types::PointTimeAccessor<PointT>::time_seconds(pt, sweep_ref_time) + time_offset;
-        if (stamp <= latest_imu_stamp)
-            filtered_cloud.points.push_back(pt);
-    }
-
-    if (filtered_cloud.points.empty())
-    {
-        ROS_WARN_THROTTLE(2.0, "IMU data behind pointcloud; dropping scan (latest imu=%.6f).", latest_imu_stamp);
-        return false;
-    }
-
-    if (filtered_cloud.points.size() != cloud.points.size())
-    {
-        const double dropped_ratio = 100.0 * (static_cast<double>(cloud.points.size() - filtered_cloud.points.size()) /
-                                              static_cast<double>(cloud.points.size()));
-        ROS_DEBUG_THROTTLE(2.0,
-                           "Dropping %zu/%zu points (%.2f%%) beyond IMU coverage "
-                           "(latest imu=%.6f).",
-                           cloud.points.size() - filtered_cloud.points.size(), cloud.points.size(), dropped_ratio,
-                           latest_imu_stamp);
-    }
-
-    filtered_cloud.header = cloud.header;
-    filtered_cloud.is_dense = cloud.is_dense;
-    filtered_cloud.width = static_cast<std::uint32_t>(filtered_cloud.points.size());
-    filtered_cloud.height = 1;
-    cloud = std::move(filtered_cloud);
-    return true;
-}
-
-template<typename PointT>
-void LidarPreProcessingNodelet<PointT>::sort_points_by_time(double sweep_ref_time, pcl::PointCloud<PointT> &cloud) const
-{
-    // Deskewing expects points in ascending acquisition-time order.
-    if (cloud.points.size() > 1)
-    {
-        std::sort(cloud.points.begin(), cloud.points.end(), [sweep_ref_time](const PointT &lhs, const PointT &rhs) {
-            return lidar_point_types::PointTimeAccessor<PointT>::time_seconds(lhs, sweep_ref_time) <
-                   lidar_point_types::PointTimeAccessor<PointT>::time_seconds(rhs, sweep_ref_time);
-        });
-    }
-
-    cloud.width = static_cast<std::uint32_t>(cloud.points.size());
-    cloud.height = 1;
-}
-
-template<typename PointT>
 void LidarPreProcessingNodelet<PointT>::pointcloud_callback(const sensor_msgs::PointCloud2::ConstPtr &pointcloud_msg)
 {
+    pcl::PointCloud<PointT> input_cloud;
+    if (!parse_pointcloud(pointcloud_msg, input_cloud) || input_cloud.empty())
+        return;
+
+    std::lock_guard lock(m_callback_mutex);
     const bool imu_required =
             m_plugin_params.pointcloud_deskew_params.enabled || m_plugin_params.gravity_align_params.enabled;
     if (imu_required && !ensure_imu_ready())
         return;
 
-    pcl::PointCloud<PointT> input_cloud;
-    if (!parse_pointcloud(pointcloud_msg, input_cloud))
-        return;
-
-    if (imu_required)
+    // Use the same sorted IMU snapshot for coverage and both IMU plugins.
+    const auto context = build_context(pointcloud_msg);
+    if (imu_required && !lidar_preprocessing_utils::sweep_time::prepare(context, input_cloud))
     {
-        if (!filter_points_by_imu_coverage(pointcloud_msg, input_cloud))
-            return;
-        sort_points_by_time(pointcloud_msg->header.stamp.toSec(), input_cloud);
+        ROS_WARN_THROTTLE(2.0, "Invalid sweep times or incomplete IMU coverage. Dropping scan.");
+        return;
     }
-
-    std::lock_guard lock(m_callback_mutex);
-    auto context = build_context(pointcloud_msg);
 
     pcl::PointCloud<PointT> output_cloud;
     run_pipeline(context, input_cloud, output_cloud);
     const auto gate_status = calibration_gate_status();
     if (gate_status)
         log_calibration_gate_status(*gate_status);
-    if (gate_status && gate_status->calibration_enabled)
+    if (output_cloud.empty() || (gate_status && gate_status->calibration_enabled))
         return;
 
     publish_gravity_alignment_tf(pointcloud_msg);
@@ -884,8 +811,18 @@ void LidarPreProcessingNodelet<PointT>::populate_imu_context(
     if (context.imu_samples.empty())
         return;
 
-    std::sort(context.imu_samples.begin(), context.imu_samples.end(),
-              [](const auto &lhs, const auto &rhs) { return lhs.stamp < rhs.stamp; });
+    // Reject an invalid snapshot before sorting or updating either integrator.
+    for (const auto &sample: context.imu_samples)
+    {
+        if (!std::isfinite(sample.stamp) || !sample.ang_vel.allFinite() || !sample.lin_accel.allFinite())
+        {
+            context.imu_samples.clear();
+            return;
+        }
+    }
+
+    std::stable_sort(context.imu_samples.begin(), context.imu_samples.end(),
+                     [](const auto &lhs, const auto &rhs) { return lhs.stamp < rhs.stamp; });
 
     lidar_preprocessing_plugins::plugins_context_data::ImuSampleBuffer filtered;
     filtered.reserve(context.imu_samples.size());
@@ -926,28 +863,27 @@ void LidarPreProcessingNodelet<PointT>::run_pipeline(
         const lidar_preprocessing_plugins::plugins_context_data::PreprocessContext &context,
         const pcl::PointCloud<PointT> &input, pcl::PointCloud<PointT> &output) const
 {
-    // Working is the current pointcloud being processed
-    // Scratch is a temporary pointcloud for plugin output that will be swapped
-    // with working
-    //    and consumed by the next plugin
     pcl::PointCloud<PointT> working = input;
     pcl::PointCloud<PointT> scratch;
+    const auto first_filter = std::find_if(m_plugins.begin(), m_plugins.end(), [](const auto &plugin) {
+        return plugin.plugin_name != kDeskewKey && plugin.plugin_name != kGravityAlignKey;
+    });
 
-    for (const auto &plugin: m_plugins)
-    {
-        if (!plugin.plugin_instance)
+    const auto apply = [&](auto begin, auto end) {
+        for (auto it = begin; it != end; ++it)
         {
-            NODELET_WARN_STREAM("Enabled plugin " << plugin.plugin_name << " not loaded. Skipping.");
-            continue;
+            if (!it->plugin_instance)
+            {
+                NODELET_WARN_STREAM("Enabled plugin " << it->plugin_name << " not loaded. Skipping.");
+                continue;
+            }
+            lidar_preprocessing_utils::apply_stage(*it->plugin_instance, context, working, scratch);
         }
+    };
 
-        plugin.plugin_instance->process(context, working, scratch);
-        if (scratch.empty())
-            scratch = working;
-        working.swap(scratch);
-        scratch.clear();
-    }
-
+    apply(m_plugins.begin(), first_filter);
+    lidar_preprocessing_utils::compact_returns(input, working, m_plugin_params.livox_tag_filter_params.enabled);
+    apply(first_filter, m_plugins.end());
     output = std::move(working);
 }
 
