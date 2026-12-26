@@ -12,6 +12,29 @@ The repository packages a practical preprocessing stack that can sit in front of
 
 The implementation is organized as plugins so each stage can be enabled or disabled per sensor and deployment context.
 
+## Try the point reader on CPU
+
+![Synthetic scan from above, with 768 valid points on the left and a repeatable 128-point sample on the right](viz/synthetic-preview.svg)
+
+The first 256 slots in this synthetic scan are empty. Reading only twice the
+sample budget would miss every return. The visualization reader scans all
+padded rows in blocks and uses a fixed seed to sample valid points.
+
+Run from the repository root with Python 3.12. Only NumPy is needed.
+
+```bash
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements-test.txt
+python -m unittest discover -s tests -v
+python -m viz.synthetic_preview preview.svg
+```
+
+Open `preview.svg` in a browser. Expect **768 valid points and 128 sampled**.
+The tests exercise PointCloud2 decoding and frame selection with a simulated
+bag reader. ROS plugins, deskew quality and sensor accuracy require separate
+checks with Noetic and a compatible recording.
+
 ## Design goals
 
 The project is structured around three goals:
@@ -102,29 +125,22 @@ Downstream mapping / localization / perception
 - The **plugin chain** applies geometry-changing stages before filtering stages.
 - Outputs are published as processed point-cloud topics, with an extra TF frame when gravity alignment is active.
 
-## Local visualization checks
-
-From the repository root, exercise the point reader with synthetic PointCloud2
-buffers before opening a bag. This covers byte order, padding, field offsets,
-invalid samples and truncated messages. The ROS nodelet still needs Noetic
-and a separate bag replay for sensor validation.
-
-```bash
-python3.12 -m venv .venv
-. .venv/bin/activate
-python -m pip install -r requirements-test.txt
-python -m unittest discover -s tests -v
-```
-
-## Quick start
+## Run the ROS nodelet
 
 ### 1) Build the container
+
+Replace `/path/to/bags` with a directory containing your own `example.bag`.
+The default Livox example expects `/robot/livox_front/points` and
+`/robot/livox_front/imu`. Check your point fields against
+[`LivoxPoint`](include/lidar_preprocessing_pipeline/dtypes/point_types.hpp),
+including its nanosecond `timestamp`. Keep the sensor stationary during the
+default three-second IMU calibration.
 
 ```bash
 docker build -t lidar-preprocessing .
 
-docker run -it --rm \
-  -v $(pwd):/ws/src/lidar_preprocessing_pipeline \
+docker run -it --rm --name lidar-demo \
+  -v "$(pwd):/ws/src/lidar_preprocessing_pipeline" \
   -v /path/to/bags:/ws/bags:ro \
   lidar-preprocessing bash
 ```
@@ -148,9 +164,17 @@ roslaunch lidar_preprocessing_pipeline lidar_preprocessing_nodelet.launch \
 
 ### 3) Play a bag and inspect the output
 
+Keep the launch terminal running. In a second host terminal, start monitoring
+the output before playback.
+
 ```bash
-rosbag play /ws/bags/example.bag --clock
-rostopic hz /robot/livox_front/points_processed
+docker exec -it lidar-demo bash -c 'source /opt/ros/noetic/setup.bash && rostopic hz /robot/livox_front/points_processed'
+```
+
+Start playback in a third host terminal.
+
+```bash
+docker exec -it lidar-demo bash -c 'source /opt/ros/noetic/setup.bash && rosbag play /ws/bags/example.bag --clock'
 ```
 
 ## ROS interface
@@ -259,7 +283,10 @@ The `viz/` directory contains utilities for:
 - generating lightweight HTML point-cloud animations
 - recording processed output for batches of bags
 
-These helpers are optional and are intended for inspection, debugging, and lightweight result review.
+The bag animation helper selects frames by message index across the full
+recording, including both endpoints when the budget is at least two.
+Empty selected frames are skipped. Its HTML viewer loads Three.js and
+OrbitControls from external CDNs. The synthetic SVG preview works offline.
 
 ## Engineering notes
 
