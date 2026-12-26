@@ -2,6 +2,7 @@
 
 #include <Eigen/Dense>
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <type_traits>
@@ -128,7 +129,9 @@ void PointCloudDeskewPlugin<PointT>::process(const plugins_context_data::Preproc
     }
 
     output.header = input.header;
-    output.header.stamp = timestamps[reference_index];
+    // The IMU integrator uses seconds. PCLHeader stores integer microseconds.
+    output.header.stamp = static_cast<std::uint64_t>(
+            std::llround(timestamps[reference_index] * 1e6));
     output.is_dense = input.is_dense;
 
     // Preserve the reference IMU state so the next sweep starts from a consistent estimate.
