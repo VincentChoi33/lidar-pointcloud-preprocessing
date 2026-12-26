@@ -148,6 +148,13 @@ public:
      */
     imu_integrator::CalibrationGateStatus calibration_gate_status() const;
 
+    /**
+     * @brief Compute IMU biases and optional gravity alignment from initial samples.
+     * @param imu_samples IMU samples for calibration.
+     * @return true once calibration completes.
+     */
+    bool execute_imu_calibration(const lidar_preprocessing_plugins::plugins_context_data::ImuSampleBuffer &imu_samples);
+
 private:
     /**
      * @brief Integrate quaternion forward with angular velocity.
@@ -157,13 +164,6 @@ private:
      * @return Integrated orientation.
      */
     static Eigen::Quaternionf integrate_quaternion(const Eigen::Quaternionf &q, const Eigen::Vector3f &omega, float dt);
-
-    /**
-     * @brief Compute IMU biases and optional gravity alignment from initial samples.
-     * @param imu_samples IMU samples for calibration.
-     * @return true once calibration completes.
-     */
-    bool execute_imu_calibration(const lidar_preprocessing_plugins::plugins_context_data::ImuSampleBuffer &imu_samples);
 
     /**
      * @brief Validate integration inputs and compute the requested end time.

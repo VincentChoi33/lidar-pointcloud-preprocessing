@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+src=src/lidar_preprocessing_pipeline
+sources=(examples/deskew_wall.cpp)
+if [[ ${1:-} == --sweep && $# -le 2 ]]; then
+  sources=(examples/sweep_check.cpp "$src/plugins/gravity_align_plugin.cpp" "$src/plugins/livox_tag_filter_plugin.cpp")
+elif [[ $# != 0 ]]; then
+  echo 'Usage: bash examples/run_deskew.sh [--sweep [new-output.svg]]' >&2
+  exit 2
+fi
 build=$(mktemp -d)
 trap 'rm -f "$build/deskew_wall"; rmdir "$build"' EXIT
 if [[ -n "${PCL_INCLUDE_DIR:-}" ]]; then
@@ -10,8 +18,13 @@ else
   read -r -a includes <<< "$(pkg-config --cflags pcl_common)"
 fi
 "${CXX:-c++}" -O2 -std=c++17 -Iinclude "${includes[@]}" \
-  examples/deskew_wall.cpp \
+  "${sources[@]}" \
   src/lidar_preprocessing_pipeline/plugins/pointcloud_deskew_plugin.cpp \
   src/lidar_preprocessing_pipeline/utils/imu_integrator.cpp \
   -o "$build/deskew_wall"
-"$build/deskew_wall"
+if [[ ${1:-} == --sweep ]]; then
+  shift
+  "$build/deskew_wall" | python3 examples/check_sweep.py "$@"
+else
+  "$build/deskew_wall"
+fi

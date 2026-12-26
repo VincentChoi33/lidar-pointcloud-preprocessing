@@ -13,6 +13,7 @@
 #include "lidar_preprocessing_pipeline/dtypes/plugin_params.hpp"
 #include "lidar_preprocessing_pipeline/dtypes/point_types.hpp"
 #include "lidar_preprocessing_pipeline/utils/imu_integrator.hpp"
+#include "lidar_preprocessing_pipeline/utils/sweep_time.hpp"
 
 namespace lidar_preprocessing_plugins
 {
@@ -26,12 +27,6 @@ void GravityAlignPlugin<PointT>::initialize(const PreprocessingPluginParams &par
 }
 
 template<typename PointT>
-double GravityAlignPlugin<PointT>::point_time_seconds(const PointT &point, double sweep_ref_time)
-{
-    return lidar_point_types::PointTimeAccessor<PointT>::time_seconds(point, sweep_ref_time);
-}
-
-template<typename PointT>
 void GravityAlignPlugin<PointT>::process(const PointCloud &input, PointCloud &output) const
 {
     plugins_context_data::PreprocessContext context;
@@ -42,7 +37,7 @@ template<typename PointT>
 void GravityAlignPlugin<PointT>::process(const plugins_context_data::PreprocessContext &context,
                                          const PointCloud &input, PointCloud &output) const
 {
-    if (!m_enabled || input.empty())
+    if (!m_enabled)
     {
         output = input;
         m_has_alignment = false;
@@ -59,26 +54,19 @@ void GravityAlignPlugin<PointT>::process(const plugins_context_data::PreprocessC
                                                 context.external_velocity_valid);
     }
 
-    if (m_imu_integrator && context.imu_samples.size() >= 2)
+    if (input.empty())
     {
-        // Find the time offset b/w the first point and the sweep reference (pointcloud stamped) time
-        double first_raw_time = point_time_seconds(input.points.front(), context.sweep_ref_time);
-        double time_offset = 0.0;
-        time_offset = context.sweep_ref_time - first_raw_time;
+        // Deskew can be waiting for calibration. The independent gravity
+        // integrator still needs the same IMU window without any raw returns.
+        if (m_imu_integrator)
+            m_imu_integrator->execute_imu_calibration(context.imu_samples);
+        output.clear();
+        return;
+    }
 
-        std::vector<double> timestamps;
-        timestamps.reserve(input.points.size());
-        double last_time = std::numeric_limits<double>::quiet_NaN();
-        for (std::size_t i = 0; i < input.points.size(); ++i)
-        {
-            double stamp = point_time_seconds(input.points[i], context.sweep_ref_time) + time_offset;
-            if (timestamps.empty() || stamp != last_time)
-            {
-                timestamps.push_back(stamp);
-                last_time = stamp;
-            }
-        }
-
+    if (m_imu_integrator)
+    {
+        auto timestamps = lidar_preprocessing_utils::sweep_time::columns(context, input);
         if (timestamps.empty())
         {
             output.clear();
@@ -91,11 +79,11 @@ void GravityAlignPlugin<PointT>::process(const plugins_context_data::PreprocessC
 
         // Calculate orientation at the median timestamp.
         auto result =
-                m_imu_integrator->integrate(context.sweep_ref_time, timestamps, reference_index, context.imu_samples);
+                m_imu_integrator->integrate(timestamps.front(), timestamps, reference_index, context.imu_samples);
 
         if (result.success && result.poses.size() == timestamps.size())
         {
-            const Eigen::Matrix3f imu_to_world = result.poses[reference_index].block<3, 3>(0, 0);
+            const Eigen::Matrix3f imu_to_world = result.poses[reference_index].template block<3, 3>(0, 0);
 
             // Extract Gravity Vector (Z-axis of world in IMU frame)
             const Eigen::Vector3f gravity_imu = imu_to_world.transpose() * Eigen::Vector3f::UnitZ();

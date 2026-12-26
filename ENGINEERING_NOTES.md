@@ -9,6 +9,70 @@ This repository is a compact ROS LiDAR preprocessing project that demonstrates:
 - sensor-specific filtering for Livox, Ouster, and Velodyne data
 - practical ROS packaging with launch files, Docker, and visualization helpers
 
+## Translating wall experiment
+
+The [nodelet](src/lidar_preprocessing_nodelet.cpp) and both IMU plugins
+share [one time convention](include/lidar_preprocessing_pipeline/utils/sweep_time.hpp).
+The input header is the time `T` of the **last** acquisition.
+For each point, subtract its lag from the last point, so
+`t_i = T − (s_last − s_i)` with all times in seconds. Check the driver's
+header convention before using the nodelet. Start-stamped messages need
+conversion upstream. A constant offset in the point field cancels here.
+This cannot discover a clock offset between the header and the IMU.
+
+| Point type | Field in this package | Unit |
+| --- | --- | --- |
+| Livox | `timestamp` (float64) | nanoseconds |
+| Velodyne | `time` (float32) | seconds |
+| Ouster | `t` (uint32) | nanoseconds |
+
+The callback sorts finite point times and builds one ordered IMU snapshot.
+IMU processing requires at least two distinct time columns and IMU samples
+covering both ends. There is no waiting, extrapolation or partial-scan
+fallback. A non-finite IMU sample invalidates the snapshot until it leaves
+the buffer. Coverage of the endpoints cannot detect every wrong unit or
+internal gap in a stream.
+
+**Precision at the lower edge.** A 0.1-second float32 span can exceed 100 ms
+by about 1.49 ns. Even double seconds lose precision at large epochs.
+Livox nanoseconds are subtracted before scaling. If a point just precedes
+the first IMU sample, compare its lag with the available interval. Allow
+half a representable step per floating-point endpoint in their stored units.
+Only a difference within that rounding bound can snap to the first sample.
+The upper edge stays fixed. The fixture tests 1,700,000,000-second epochs
+and rejects the same inputs with the first 1 µs of coverage missing.
+
+The two geometry stages preserve point order. After those stages, the
+[pipeline](include/lidar_preprocessing_pipeline/utils/processing.hpp)
+drops non-finite coordinates and, with Livox filtering enabled, returns
+that were (0, 0, 0) in the raw scan. Waiting until both poses are computed
+preserves a missing end column's timing. Spatial filters run after this
+step. When all returns are rejected, the callback emits no cloud or TF.
+Consumers expecting one output per input must handle missing scans.
+
+**Ground truth.** A sensor starts from rest and accelerates at 4 m/s²
+toward a world plane at x = 10 m. In sensor coordinates `x(t) = 10 − 2t²`.
+At 50 ms the plane is at 9.995 m. Eight points per millisecond give
+808 returns over 101 time columns. The IMU samples both endpoints at
+200 Hz. The timestamp of the deskewed PCL cloud must be 42,050,000 µs.
+The ROS publisher preserves the input header at 42.100 s.
+
+**Checks.** The [C++ fixture](examples/sweep_check.cpp) uses reversed
+columns, missing coverage at either edge, an empty cloud, a zero time span,
+invalid coordinates, missing Livox returns and a noise-only scan.
+A varying roll rate of 0.4 + 4t rad/s gives a separate analytic target
+of 0.025 rad at the reference column. The [Python check](examples/check_sweep.py)
+derives acquisition times from independent point IDs. It checks every
+coordinate, expects each ID exactly once in order and rejects a corrected
+x error of 0.01 mm or more. The chart shows the mean by time column for
+one format. The root mean square uses every return in that format.
+
+The fixture uses fresh plugins, identity extrinsics and calibration off.
+It exercises the shared processing code without ROS transport, field
+conversion, plugin loading, TF, voxel or radius filtering. These measurements
+describe one synthetic motion. They do not establish real sensor accuracy,
+drift over consecutive scans or throughput.
+
 ## Synthetic wall experiment
 
 **Decision.** The plugin aligns points to the middle distinct timestamp.

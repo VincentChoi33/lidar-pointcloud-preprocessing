@@ -31,8 +31,6 @@ public:
     lidar_preprocessing_utils::imu_integrator::CalibrationGateStatus calibration_gate_status() const;
 
 private:
-    static double point_time_seconds(const PointT &point, double sweep_ref_time);
-
     bool m_enabled{false};
     Eigen::Matrix3f m_imu_to_lidar_rotation{Eigen::Matrix3f::Identity()};
     mutable bool m_has_alignment{false};
