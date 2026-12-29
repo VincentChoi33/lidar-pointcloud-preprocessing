@@ -80,50 +80,44 @@ else()
 endif()
 
 
-# Nodelet
-# Keep nodelet sources separate from plugin implementation sources.
-# RELATIVE paths make the exclusion pattern stable across workspaces.
-file(GLOB_RECURSE SOURCES RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS "src/*.cpp")
-list(FILTER SOURCES EXCLUDE REGEX "^src/lidar_preprocessing_pipeline/.*")
-add_library(${PROJECT_NAME} ${SOURCES})
-target_compile_definitions(${PROJECT_NAME} PRIVATE PCL_NO_PRECOMPILE)
-target_link_libraries(
-    ${PROJECT_NAME}
-    ${catkin_LIBRARIES}
-    ${PCL_LIBRARIES}
-)
-if(OpenMP_CXX_FOUND)
-    target_compile_options(${PROJECT_NAME} PRIVATE ${OpenMP_CXX_FLAGS})
-    target_link_libraries(${PROJECT_NAME} ${OpenMP_CXX_FLAGS})
-endif()
-if(catkin_EXPORTED_LIBRARIES)
-    add_dependencies(${PROJECT_NAME} ${catkin_EXPORTED_LIBRARIES} ${PROJECT_NAME}_gencfg)
-endif()
-
-
-# Pre-Processing Plugins
-file(GLOB_RECURSE PLUGIN_SOURCES CONFIGURE_DEPENDS "src/lidar_preprocessing_pipeline/*.cpp")
+# Both the nodelet and the plugin factories call the implementations below.
+# Keep pluginlib registration in its own library so loading the nodelet cannot
+# register the factories before their class loader opens the plugin library.
+set(CORE_NAME "${PROJECT_NAME}_core")
 set(PLUGIN_NAME "${PROJECT_NAME}_plugins")
-add_library(${PLUGIN_NAME} ${PLUGIN_SOURCES})
-target_compile_definitions(${PLUGIN_NAME} PRIVATE PCL_NO_PRECOMPILE)
-target_link_libraries(
-    ${PLUGIN_NAME}
-    ${catkin_LIBRARIES}
-    ${PCL_LIBRARIES}
+add_library(${CORE_NAME} SHARED
+    src/lidar_preprocessing_pipeline/plugins/gravity_align_plugin.cpp
+    src/lidar_preprocessing_pipeline/plugins/livox_tag_filter_plugin.cpp
+    src/lidar_preprocessing_pipeline/plugins/pointcloud_deskew_plugin.cpp
+    src/lidar_preprocessing_pipeline/plugins/radius_outlier_removal_plugin.cpp
+    src/lidar_preprocessing_pipeline/plugins/voxel_grid_filter_plugin.cpp
+    src/lidar_preprocessing_pipeline/utils/imu_integrator.cpp
 )
-if(OpenMP_CXX_FOUND)
-    target_compile_options(${PLUGIN_NAME} PRIVATE ${OpenMP_CXX_FLAGS})
-    target_link_libraries(${PLUGIN_NAME} ${OpenMP_CXX_FLAGS})
-endif()
-if(catkin_EXPORTED_LIBRARIES)
-    add_dependencies(${PLUGIN_NAME} ${catkin_EXPORTED_LIBRARIES})
-endif()
+add_library(${PLUGIN_NAME} SHARED src/lidar_preprocessing_pipeline/plugins/plugins_exporter.cpp)
+add_library(${PROJECT_NAME} SHARED src/lidar_preprocessing_nodelet.cpp)
+target_link_libraries(${PROJECT_NAME} ${CORE_NAME})
+target_link_libraries(${PLUGIN_NAME} ${CORE_NAME})
 
+foreach(target ${CORE_NAME} ${PLUGIN_NAME} ${PROJECT_NAME})
+    target_compile_definitions(${target} PRIVATE PCL_NO_PRECOMPILE)
+    target_link_libraries(${target} ${catkin_LIBRARIES} ${PCL_LIBRARIES})
+    if(OpenMP_CXX_FOUND)
+        target_compile_options(${target} PRIVATE ${OpenMP_CXX_FLAGS})
+        target_link_libraries(${target} ${OpenMP_CXX_FLAGS})
+    endif()
+    # Linux otherwise permits unresolved symbols until plugin loading.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set_property(TARGET ${target} APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--no-undefined")
+    endif()
+    add_dependencies(${target} ${catkin_EXPORTED_TARGETS} ${PROJECT_NAME}_gencfg)
+endforeach()
+
+install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CATKIN_PACKAGE_INCLUDE_DESTINATION})
 install(DIRECTORY launch config DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION})
 install(FILES lidar_preprocessing_plugins.xml nodelet_plugins.xml DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION})
 
 install(
-  TARGETS ${PLUGIN_NAME} ${PROJECT_NAME}
+  TARGETS ${CORE_NAME} ${PLUGIN_NAME} ${PROJECT_NAME}
   LIBRARY DESTINATION ${CATKIN_PACKAGE_LIB_DESTINATION}
   RUNTIME DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )

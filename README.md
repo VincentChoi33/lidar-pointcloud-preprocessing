@@ -191,6 +191,29 @@ Downstream mapping / localization / perception
 
 ### 1) Build the container
 
+This reproduces the legacy ROS Noetic environment on Ubuntu 20.04.
+[ROS 1 is end of life](https://github.com/ros/ros_comm#archived---ros-1-end-of-life).
+Use an isolated environment with trusted data. A fresh build updates
+`libc-bin` alongside `libc6`, but the base distribution still has outstanding
+security advisories.
+
+For a check without a recording or sensor, run these commands at the
+repository root. The final command loads both shared libraries and builds a
+separate Catkin consumer against the exported headers and libraries.
+
+```bash
+docker build --pull --platform linux/amd64 -t lidar-preprocessing .
+docker run --platform linux/amd64 --rm --network none \
+  -v "$PWD:/ws/src/lidar_preprocessing_pipeline:ro" lidar-preprocessing \
+  bash -ec 'source /opt/ros/noetic/setup.bash
+    cd /ws
+    catkin build lidar_preprocessing_pipeline -p1 -j2
+    source /ws/devel/setup.bash
+    bash src/lidar_preprocessing_pipeline/examples/check_ros_build.sh'
+```
+
+### 2) Prepare a recording
+
 Replace `/path/to/bags` with a directory containing your own `example.bag`.
 The default Livox example expects `/robot/livox_front/points` and
 `/robot/livox_front/imu`. Check your point fields against
@@ -220,7 +243,7 @@ catkin build lidar_preprocessing_pipeline
 source /ws/devel/setup.bash
 ```
 
-### 2) Launch the nodelet
+### 3) Launch the nodelet
 
 ```bash
 roslaunch lidar_preprocessing_pipeline lidar_preprocessing_nodelet.launch \
@@ -228,7 +251,7 @@ roslaunch lidar_preprocessing_pipeline lidar_preprocessing_nodelet.launch \
   sensor:=Livox
 ```
 
-### 3) Play a bag and inspect the output
+### 4) Play a bag and inspect the output
 
 Keep the launch terminal running. In a second host terminal, start monitoring
 the output before playback.
