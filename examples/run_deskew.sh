@@ -14,8 +14,16 @@ trap 'rm -f "$build/deskew_wall"; rmdir "$build"' EXIT
 if [[ -n "${PCL_INCLUDE_DIR:-}" ]]; then
   includes=(-I"$PCL_INCLUDE_DIR" -I"${EIGEN_INCLUDE_DIR:-/usr/include/eigen3}")
 else
-  pkg-config --exists pcl_common || { echo 'Install the PCL and Eigen headers and pkg-config first.' >&2; exit 2; }
-  read -r -a includes <<< "$(pkg-config --cflags pcl_common)"
+  # Ubuntu 20.04 (ROS Noetic) installs a versioned pkg-config module.
+  pcl_module=pcl_common
+  if ! pkg-config --exists "$pcl_module"; then
+    pcl_module=pcl_common-1.10
+  fi
+  pkg-config --exists "$pcl_module" eigen3 || {
+    echo 'Install the PCL and Eigen headers and pkg-config first.' >&2
+    exit 2
+  }
+  read -r -a includes <<< "$(pkg-config --cflags "$pcl_module" eigen3)"
 fi
 "${CXX:-c++}" -O2 -std=c++17 -Iinclude "${includes[@]}" \
   "${sources[@]}" \

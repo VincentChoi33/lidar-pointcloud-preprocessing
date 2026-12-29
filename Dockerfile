@@ -4,7 +4,7 @@ SHELL ["/bin/bash", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential cmake python3 python3-numpy ros-noetic-rosbag \
+    build-essential cmake libc-bin python3 python3-numpy ros-noetic-rosbag \
     ros-noetic-catkin \
     python3-catkin-tools \
     ros-noetic-nodelet \
